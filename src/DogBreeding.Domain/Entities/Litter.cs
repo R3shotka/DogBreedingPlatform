@@ -22,10 +22,6 @@ public class Litter
 
     public void Publish()
     {
-        if (Status != LitterStatus.Approved)
-            throw new DomainException(
-                $"Cannot publish litter with status '{Status}'. Only 'Approved' litters can be published.");
-
         Status = LitterStatus.Published;
     }
 }

@@ -14,8 +14,8 @@ public class BreederBenefitRepository : IBreederBenefitRepository
         _context = context;
     }
 
-    public async Task<BreederBenefit?> GetByBreederIdAsync(Guid breederId)
+    public async Task<BreederBenefit?> GetByBreederIdAsync(Guid breederId, CancellationToken ct = default)
     {
-        return await _context.BreederBenefits.FirstOrDefaultAsync(b => b.BreederId == breederId);
+        return await _context.BreederBenefits.FirstOrDefaultAsync(b => b.BreederId == breederId, ct);
     }
 }

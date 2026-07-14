@@ -28,10 +28,19 @@ public class LitterPublishService : ILitterPublishService
         _notificationService = notificationService;
     }
 
-    public async Task PublishAsync(Guid litterId, Guid breederId)
+    // TODO: Потенційний race condition (lost update) при паралельних публікаціях
+    // одного заводчика. Читання BreederBenefit.UsedCount і подальший SaveChanges
+    // не захищені від конкурентного доступу: два одночасні запити можуть обидва
+    // побачити один вільний слот і обидва його використати, тоді як реально
+    // у базі буде збережено лише +1 замість +2 (друге збереження перезаписує перше).
+    // У production варто додати RowVersion (concurrency token) на BreederBenefit
+    // і обробляти DbUpdateConcurrencyException, або перейти на atomic SQL
+    // UPDATE BreederBenefits SET UsedCount = UsedCount + 1 WHERE BreederId = @id
+    // AND UsedCount < FreeLimit, перевіряючи кількість affected rows.
+    public async Task PublishAsync(Guid litterId, Guid breederId, CancellationToken ct = default)
     {
-        var litter = await _litterRepository.GetByIdAsync(litterId)
-            ?? throw new NotFoundException(nameof(Litter), litterId);
+        var litter = await _litterRepository.GetByIdAsync(litterId, ct)
+                     ?? throw new NotFoundException(nameof(Litter), litterId);
 
         if (litter.BreederId != breederId)
             throw new ForbiddenException("You can only publish your own litters.");
@@ -40,26 +49,24 @@ public class LitterPublishService : ILitterPublishService
             throw new DomainException(
                 $"Cannot publish litter with status '{litter.Status}'. Only 'Approved' litters can be published.");
 
-        var benefit = await _benefitRepository.GetByBreederIdAsync(breederId);
+        var benefit = await _benefitRepository.GetByBreederIdAsync(breederId, ct)
+                      ?? throw new NotFoundException(nameof(BreederBenefit), breederId);
 
-        // TODO: наразі відсутність BreederBenefit трактується як "немає безкоштовних слотів".
-        // В майбутньому тут має підключитись платний флоу публікації (окремий use case),
-        // якщо заводчик вичерпав або не має бонусної програми.
-        if (benefit is not null && benefit.HasFreeSlot())
+        if (benefit.HasFreeSlot())
         {
             benefit.UseFreeSlot();
             litter.Publish();
             _auditLogRepository.Add(new AuditLog(litter.Id, "Published for free"));
 
-            await _unitOfWork.SaveChangesAsync();
+            await _unitOfWork.SaveChangesAsync(ct);
 
-            await _notificationService.NotifyLitterPublishedAsync(litter.Id, breederId);
+            await _notificationService.NotifyLitterPublishedAsync(litter.Id, breederId, ct);
         }
         else
         {
             _auditLogRepository.Add(new AuditLog(litter.Id, "Publish attempt failed - limits exceeded"));
 
-            await _unitOfWork.SaveChangesAsync();
+            await _unitOfWork.SaveChangesAsync(ct);
 
             throw new DomainException("Free publish limit exceeded");
         }

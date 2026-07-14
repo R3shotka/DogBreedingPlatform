@@ -13,12 +13,12 @@ public class LitterQueryService : ILitterQueryService
         _litterRepository = litterRepository;
     }
 
-    public async Task<PagedResult<LitterDto>> GetLittersAsync(Guid breederId, LitterListQuery query)
+    public async Task<PagedResult<LitterDto>> GetLittersAsync(Guid breederId, LitterListQuery query, CancellationToken ct = default)
     {
         var (pageNumber, pageSize) = query.GetSafePagination();
 
         var (items, totalCount) = await _litterRepository.GetPagedAsync(
-            breederId, query.Status, pageNumber, pageSize);
+            breederId, query.Status, pageNumber, pageSize, ct);
 
         return new PagedResult<LitterDto>
         {
