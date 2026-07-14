@@ -1,5 +1,4 @@
 using DogBreeding.Domain.Enums;
-using DogBreeding.Domain.Exceptions;
 
 namespace DogBreeding.Domain.Entities;
 
