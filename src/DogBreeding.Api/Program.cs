@@ -6,6 +6,7 @@ using DogBreeding.Infrastructure.Repositories;
 using DogBreeding.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using DogBreeding.Api.Middleware;
+using DogBreeding.Api.Services;
 
 
 
@@ -36,6 +37,8 @@ builder.Services.AddScoped<ILitterPublishService, LitterPublishService>();
 
 builder.Services.AddScoped<ILitterQueryService, LitterQueryService>();
 
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<IBreederContext, HttpBreederContext>();
 
 
 var app = builder.Build();
@@ -55,6 +58,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
+app.UseMiddleware<BreederContextMiddleware>();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
