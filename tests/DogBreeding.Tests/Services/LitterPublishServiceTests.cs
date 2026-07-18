@@ -23,6 +23,19 @@ public class LitterPublishServiceTests
         _unitOfWork.Object,
         _notificationService.Object);
 
+    private void SetupTransactions()
+    {
+        _unitOfWork
+            .Setup(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _unitOfWork
+            .Setup(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _unitOfWork
+            .Setup(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+    }
+
     [Fact]
     public async Task PublishAsync_LitterDoesNotExist_ThrowsNotFoundException()
     {
@@ -58,7 +71,7 @@ public class LitterPublishServiceTests
         await Assert.ThrowsAsync<ForbiddenException>(() => service.PublishAsync(litter.Id, otherBreeder));
 
         _benefitRepository.Verify(
-            b => b.GetByBreederIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            b => b.TryUseFreeSlotAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
         _auditLogRepository.Verify(a => a.Add(It.IsAny<AuditLog>()), Times.Never);
@@ -97,8 +110,12 @@ public class LitterPublishServiceTests
             .Setup(r => r.GetByIdAsync(litter.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(litter);
         _benefitRepository
-            .Setup(b => b.GetByBreederIdAsync(breederId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((BreederBenefit?)null);
+            .Setup(b => b.TryUseFreeSlotAsync(breederId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _benefitRepository
+            .Setup(b => b.ExistsAsync(breederId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        SetupTransactions();
 
         var service = CreateService();
 
@@ -107,26 +124,27 @@ public class LitterPublishServiceTests
         Assert.Equal(LitterStatus.Approved, litter.Status);
         _auditLogRepository.Verify(a => a.Add(It.IsAny<AuditLog>()), Times.Never);
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task PublishAsync_FreeSlotAvailable_PublishesLitterAndIncrementsUsedCount()
+    public async Task PublishAsync_FreeSlotAvailable_PublishesLitter()
     {
         var breederId = Guid.NewGuid();
         var litter = new Litter(breederId, LitterStatus.Approved);
-        var benefit = new BreederBenefit(breederId, freeLimit: 3);
         _litterRepository
             .Setup(r => r.GetByIdAsync(litter.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(litter);
         _benefitRepository
-            .Setup(b => b.GetByBreederIdAsync(breederId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(benefit);
+            .Setup(b => b.TryUseFreeSlotAsync(breederId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        SetupTransactions();
 
         var service = CreateService();
         await service.PublishAsync(litter.Id, breederId);
 
         Assert.Equal(LitterStatus.Published, litter.Status);
-        Assert.Equal(1, benefit.UsedCount);
     }
 
     [Fact]
@@ -134,13 +152,13 @@ public class LitterPublishServiceTests
     {
         var breederId = Guid.NewGuid();
         var litter = new Litter(breederId, LitterStatus.Approved);
-        var benefit = new BreederBenefit(breederId, freeLimit: 3);
         _litterRepository
             .Setup(r => r.GetByIdAsync(litter.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(litter);
         _benefitRepository
-            .Setup(b => b.GetByBreederIdAsync(breederId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(benefit);
+            .Setup(b => b.TryUseFreeSlotAsync(breederId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        SetupTransactions();
 
         AuditLog? capturedLog = null;
         _auditLogRepository
@@ -165,13 +183,16 @@ public class LitterPublishServiceTests
     {
         var breederId = Guid.NewGuid();
         var litter = new Litter(breederId, LitterStatus.Approved);
-        var benefit = new BreederBenefit(breederId, freeLimit: 0);
         _litterRepository
             .Setup(r => r.GetByIdAsync(litter.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(litter);
         _benefitRepository
-            .Setup(b => b.GetByBreederIdAsync(breederId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(benefit);
+            .Setup(b => b.TryUseFreeSlotAsync(breederId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _benefitRepository
+            .Setup(b => b.ExistsAsync(breederId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        SetupTransactions();
 
         AuditLog? capturedLog = null;
         _auditLogRepository
@@ -183,36 +204,45 @@ public class LitterPublishServiceTests
         await Assert.ThrowsAsync<DomainException>(() => service.PublishAsync(litter.Id, breederId));
 
         Assert.Equal(LitterStatus.Approved, litter.Status);
-        Assert.Equal(0, benefit.UsedCount);
 
         Assert.NotNull(capturedLog);
         Assert.Equal("Publish attempt failed - limits exceeded", capturedLog!.Action);
         Assert.Equal(litter.Id, capturedLog.EntityId);
 
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _unitOfWork.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
         _notificationService.Verify(
             n => n.NotifyLitterPublishedAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
     [Fact]
-    public async Task PublishAsync_NotificationIsSentAfterChangesArePersisted()
+    public async Task PublishAsync_NotificationIsSentAfterCommit()
     {
         var breederId = Guid.NewGuid();
         var litter = new Litter(breederId, LitterStatus.Approved);
-        var benefit = new BreederBenefit(breederId, freeLimit: 3);
         _litterRepository
             .Setup(r => r.GetByIdAsync(litter.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(litter);
         _benefitRepository
-            .Setup(b => b.GetByBreederIdAsync(breederId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(benefit);
+            .Setup(b => b.TryUseFreeSlotAsync(breederId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
 
         var callOrder = new List<string>();
+        _unitOfWork
+            .Setup(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
         _unitOfWork
             .Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Callback(() => callOrder.Add("SaveChanges"))
             .ReturnsAsync(1);
+        _unitOfWork
+            .Setup(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("Commit"))
+            .Returns(Task.CompletedTask);
+        _unitOfWork
+            .Setup(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
         _notificationService
             .Setup(n => n.NotifyLitterPublishedAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .Callback(() => callOrder.Add("Notify"))
@@ -221,6 +251,7 @@ public class LitterPublishServiceTests
         var service = CreateService();
         await service.PublishAsync(litter.Id, breederId);
 
-        Assert.Equal(new[] { "SaveChanges", "Notify" }, callOrder);
+        Assert.Equal(new[] { "SaveChanges", "Commit", "Notify" }, callOrder);
+        _unitOfWork.Verify(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 }

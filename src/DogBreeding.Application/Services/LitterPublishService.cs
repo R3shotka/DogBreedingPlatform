@@ -28,15 +28,7 @@ public class LitterPublishService : ILitterPublishService
         _notificationService = notificationService;
     }
 
-    // TODO: Потенційний race condition (lost update) при паралельних публікаціях
-    // одного заводчика. Читання BreederBenefit.UsedCount і подальший SaveChanges
-    // не захищені від конкурентного доступу: два одночасні запити можуть обидва
-    // побачити один вільний слот і обидва його використати, тоді як реально
-    // у базі буде збережено лише +1 замість +2 (друге збереження перезаписує перше).
-    // У production варто додати RowVersion (concurrency token) на BreederBenefit
-    // і обробляти DbUpdateConcurrencyException, або перейти на atomic SQL
-    // UPDATE BreederBenefits SET UsedCount = UsedCount + 1 WHERE BreederId = @id
-    // AND UsedCount < FreeLimit, перевіряючи кількість affected rows.
+    
     public async Task PublishAsync(Guid litterId, Guid breederId, CancellationToken ct = default)
     {
         var litter = await _litterRepository.GetByIdAsync(litterId, ct)
@@ -49,26 +41,48 @@ public class LitterPublishService : ILitterPublishService
             throw new DomainException(
                 $"Cannot publish litter with status '{litter.Status}'. Only 'Approved' litters can be published.");
 
-        var benefit = await _benefitRepository.GetByBreederIdAsync(breederId, ct)
-                      ?? throw new NotFoundException(nameof(BreederBenefit), breederId);
-
-        if (benefit.HasFreeSlot())
+        // Атомарний UPDATE + явна транзакція захищають від lost update при паралельних запитах.
+        bool committed = false;
+        await _unitOfWork.BeginTransactionAsync(ct);
+        try
         {
-            benefit.UseFreeSlot();
-            litter.Publish();
-            _auditLogRepository.Add(new AuditLog(litter.Id, "Published for free"));
+            var slotReserved = await _benefitRepository.TryUseFreeSlotAsync(breederId, ct);
 
-            await _unitOfWork.SaveChangesAsync(ct);
+            if (slotReserved)
+            {
+                litter.Publish();
+                _auditLogRepository.Add(new AuditLog(litter.Id, "Published for free"));
 
-            await _notificationService.NotifyLitterPublishedAsync(litter.Id, breederId, ct);
+                await _unitOfWork.SaveChangesAsync(ct);
+                await _unitOfWork.CommitTransactionAsync(ct);
+                committed = true;
+
+                await _notificationService.NotifyLitterPublishedAsync(litter.Id, breederId, ct);
+            }
+            else
+            {
+                var benefitExists = await _benefitRepository.ExistsAsync(breederId, ct);
+
+                if (!benefitExists)
+                {
+                    await _unitOfWork.RollbackTransactionAsync(ct);
+                    committed = true; // позначаємо як "закрита", щоб finally не rollback-ав повторно
+                    throw new NotFoundException(nameof(BreederBenefit), breederId);
+                }
+
+                _auditLogRepository.Add(new AuditLog(litter.Id, "Publish attempt failed - limits exceeded"));
+
+                await _unitOfWork.SaveChangesAsync(ct);
+                await _unitOfWork.CommitTransactionAsync(ct);
+                committed = true;
+
+                throw new DomainException("Free publish limit exceeded");
+            }
         }
-        else
+        finally
         {
-            _auditLogRepository.Add(new AuditLog(litter.Id, "Publish attempt failed - limits exceeded"));
-
-            await _unitOfWork.SaveChangesAsync(ct);
-
-            throw new DomainException("Free publish limit exceeded");
+            if (!committed)
+                await _unitOfWork.RollbackTransactionAsync(ct);
         }
     }
 }

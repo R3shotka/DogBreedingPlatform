@@ -7,7 +7,7 @@ using DogBreeding.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using DogBreeding.Api.Middleware;
 using DogBreeding.Api.Services;
-
+using DogBreeding.Api.Swagger;
 
 
 var builder = WebApplication.CreateBuilder(args);
@@ -17,7 +17,10 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(options =>
+{
+    options.OperationFilter<BreederIdHeaderFilter>();
+});
 
 // --- Infrastructure: DbContext ---
 builder.Services.AddDbContext<AppDbContext>(options =>
@@ -58,7 +61,8 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
-app.UseMiddleware<BreederContextMiddleware>();
+
+app.UseRouting(); 
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
@@ -68,6 +72,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+
+app.UseMiddleware<BreederContextMiddleware>(); 
 
 app.UseAuthorization();
 

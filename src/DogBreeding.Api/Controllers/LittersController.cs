@@ -1,3 +1,4 @@
+using DogBreeding.Api.Middleware;
 using DogBreeding.Application.DTOs;
 using DogBreeding.Application.Interfaces;
 using DogBreeding.Application.Services;
@@ -7,6 +8,7 @@ namespace DogBreeding.Api.Controllers;
 
 // TODO: X-Breeder-Id header імітує авторизацію згідно з умовою завдання.
 // У production тут мав би бути [Authorize] + JWT
+[RequireBreederContext]
 [ApiController]
 [Route("api/litters")]
 public class LittersController : ControllerBase

@@ -24,7 +24,8 @@ src/
                                ConsoleNotificationService. Залежить від Application
   DogBreeding.Api/             контролер, exception middleware, DI. Залежить від Application та Infrastructure
 tests/
-  DogBreeding.Tests/           unit-тести на сервіси та доменні сутності
+  DogBreeding.Tests/           unit-тести на сервіси та доменні сутності (Moq)
+  DogBreeding.IntegrationTests/ integration-тест race condition на реальному SQLite
 ```
 
 `Api → Infrastructure → Application → Domain`
@@ -218,18 +219,34 @@ curl "http://localhost:5259/api/litters?pageNumber=1&pageSize=1" \
 dotnet test
 ```
 
-**21 тест** (16 сценаріїв; `[Theory]` розгортається в кілька запусків). Усі зелені.
+**22 тести** (21 unit + 1 integration). Усі зелені.
+
+### Unit-тести (`tests/DogBreeding.Tests`)
+
+**21 тест** (16 сценаріїв; `[Theory]` розгортається в кілька запусків), на моках (`Moq`).
 
 - `LitterPublishServiceTests` — 8 сценаріїв на моках (`Moq`): виводок не знайдено,
   не власник, неприпустимий статус (`Draft`/`Submitted`/`Published`), відсутній
   `BreederBenefit`, успішна публікація (стан сутностей окремо від взаємодій),
-  вичерпаний ліміт, і окремо — що нотифікація відправляється **після** `SaveChangesAsync`.
+  вичерпаний ліміт, і окремо — що нотифікація відправляється **після** коміту транзакції.
 - `LitterQueryServiceTests` — 3 сценарії: мапінг у DTO, клампінг пагінації, прокидання фільтра.
 - `BreederBenefitTests` / `LitterTests` — 5 сценаріїв на доменні інваріанти без моків,
   включно з граничним випадком `UsedCount == FreeLimit`.
 
-Свідомо не покривалися інтеграційні речі (middleware, контролер, EF-мапінг) — вони
-перевірялися вручну через `.http`/curl.
+### Integration-тест (`tests/DogBreeding.IntegrationTests`)
+
+Окремий проєкт (навмисно, щоб unit-тести й далі не залежали від `Infrastructure`/EF Core)
+з **1 тестом**, що перевіряє захист від race condition на реальному SQLite, а не на моках —
+Moq не може перевірити атомарність SQL-запиту, бо підмінює сам механізм захисту.
+
+`ConcurrentPublishTests` — 4 паралельні `publish`-запити (кожен зі своїм `DbContext`,
+синхронізовані через `Barrier`) на заводчика з `FreeLimit = 2`. Перевіряє, що успішно
+публікується рівно `FreeLimit` виводків, решта коректно отримують `DomainException`,
+а фінальний `UsedCount` у БД точно дорівнює ліміту — без "загублених" чи "зайвих" інкрементів.
+
+Свідомо не покривалися: HTTP-шар (middleware, контролер) — перевірявся вручну через
+Swagger/curl; поведінка з кількома заводчиками одночасно; відмовостійкість при обриві
+з'єднання посеред транзакції.
 
 ## Відомі обмеження
 
@@ -272,3 +289,6 @@ dotnet test
   на неявну поведінку одного `SaveChanges()`.
 - **X-Breeder-Id винесено з контролера.** Читання й валідація заголовка тепер у
   `BreederContextMiddleware`, доступ для сервісів — через `IBreederContext`.
+- **Доданий integration-тест** (`ConcurrentPublishTests`), що реально відтворює
+  паралельні publish-запити на живому SQLite і перевіряє відсутність lost update —
+  на відміну від Moq-тестів, які мокають сам механізм захисту і не можуть це перевірити.
