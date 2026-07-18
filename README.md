@@ -81,6 +81,11 @@ dotnet run --project src/DogBreeding.Api
 Справжньої автентифікації немає — згідно з умовою вона імітується HTTP-заголовком
 `X-Breeder-Id`, який містить GUID поточного заводчика. Заголовок обов'язковий для
 обох ендпоінтів.
+Читання й валідація заголовка винесені з контролера в окремий
+`BreederContextMiddleware`, а доступ до значення для сервісів — через абстракцію
+`IBreederContext` (Application-інтерфейс, реалізація `HttpBreederContext` в Api-шарі).
+Middleware перевіряє метадані endpoint'а (`[RequireBreederContext]`), тому Swagger UI
+та інші службові маршрути не вимагають заголовка.
 
 ## Ендпоінти
 
@@ -98,10 +103,14 @@ dotnet run --project src/DogBreeding.Api
 4. для заводчика існує запис `BreederBenefit` — інакше `404`;
 5. є вільний безкоштовний слот — інакше `400`.
 
-**Якщо ліміт доступний:** `UsedCount + 1`, статус → `Published`, запис в `AuditLog`
-(`"Published for free"`). Усі три зміни зберігаються **одним викликом
-`SaveChangesAsync()`**, тобто в одній неявній транзакції EF Core — або застосуються
-всі, або жодна. Після успішного збереження (і тільки після нього) викликається
+**Якщо ліміт доступний:** резервування слоту виконується атомарно на рівні SQL
+(`UPDATE BreederBenefits SET UsedCount = UsedCount + 1 WHERE BreederId = @id AND UsedCount < FreeLimit`,
+через `ExecuteUpdateAsync`) — це унеможливлює race condition при паралельних
+запитах одного заводчика. Резервування слоту, зміна статусу `Litter` на `Published`
+і запис в `AuditLog` виконуються в **явній транзакції**
+(`BeginTransactionAsync` → `SaveChangesAsync` → `CommitTransactionAsync`, з гарантованим
+`RollbackTransactionAsync` у `finally` при будь-якому збої) — застосуються всі три
+зміни, або жодна. Після успішного коміту (і тільки після нього) викликається
 `INotificationService` — імітація email, яка пише повідомлення в консоль.
 
 **Якщо ліміт вичерпано:** статус **не** змінюється, `UsedCount` **не** змінюється,
@@ -226,35 +235,21 @@ dotnet test
 
 Усі пункти нижче позначені `// TODO:` у відповідних місцях коду.
 
-**1. Race condition при паралельних публікаціях (`LitterPublishService`)**
-Читання `BreederBenefit.UsedCount` і подальший `SaveChanges` не захищені від
-конкурентного доступу. Два одночасні запити одного заводчика можуть обидва побачити
-один і той самий вільний слот і обидва його «використати» — у базі збережеться `+1`
-замість `+2` (класичний lost update), тобто заводчик отримає на одну безкоштовну
-публікацію більше, ніж має право.
-*У production:* додати `RowVersion` (concurrency token) на `BreederBenefit` і обробляти
-`DbUpdateConcurrencyException`, або зробити списання атомарним на рівні SQL —
-`UPDATE BreederBenefits SET UsedCount = UsedCount + 1 WHERE BreederId = @id AND UsedCount < FreeLimit`
-з перевіркою кількості affected rows.
 
-**2. Міграції застосовуються автоматично при старті (`Program.cs`)**
+
+**1. Міграції застосовуються автоматично при старті (`Program.cs`)**
 `Database.Migrate()` викликається на старті, щоб застосунок працював одразу після
 `git clone` без ручних кроків з боку перевіряючого — цього прямо вимагає умова завдання.
 *У production:* накатування міграцій виносять в окремий контрольований крок деплою
 (CI/CD), бо одночасний старт кількох інстансів може призвести до конфліктів при
 спробі застосувати одну й ту саму міграцію.
 
-**3. Авторизація імітована заголовком `X-Breeder-Id` (`LittersController`)**
+**2. Авторизація імітована заголовком `X-Breeder-Id` (`LittersController`)**
 Так вимагає умова завдання. Заголовок не перевіряється ні на що, окрім формату GUID
 і непорожності — тобто будь-хто може видати себе за будь-якого заводчика.
 *У production:* `[Authorize]` + JWT, а `breederId` брався б із claims токена, а не
 з заголовка, який контролює клієнт.
 
-**4. Перевірка заголовка продубльована в обох екшенах (`LittersController`)**
-Зараз обидва методи викликають `EnsureBreederIdProvided`. При двох ендпоінтах це
-прийнятно, при десяти — ні.
-*У production:* винести в `ActionFilter` (`RequireBreederIdHeaderAttribute`), застосований
-на рівні контролера.
 
 Додатково — свідомі спрощення, не позначені TODO:
 
@@ -263,3 +258,17 @@ dotnet test
 - **Невалідне значення `status`** (наприклад `?status=Banana`) обробляється вбудованою
   валідацією `[ApiController]` і повертає стандартний `ProblemDetails` (RFC 7807), а не
   формат middleware. Тобто в API співіснують два формати помилок.
+
+
+## Changelog
+
+### Друга ітерація — після фідбеку рецензентів
+
+- **Race condition виправлено.** Списання ліміту тепер атомарне на рівні SQL
+  (`ExecuteUpdateAsync` з умовою `WHERE UsedCount < FreeLimit`) замість read-check-write
+  через EF-трекер.
+- **Явна транзакція.** Publish-флоу (резервування слоту + зміна статусу litter +
+  AuditLog) обгорнутий у явний `BeginTransaction`/`Commit`/`Rollback`, а не покладається
+  на неявну поведінку одного `SaveChanges()`.
+- **X-Breeder-Id винесено з контролера.** Читання й валідація заголовка тепер у
+  `BreederContextMiddleware`, доступ для сервісів — через `IBreederContext`.
