@@ -20,6 +20,17 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
     options.OperationFilter<BreederIdHeaderFilter>();
+    
+});
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("FrontendPolicy", policy =>
+    {
+        policy.WithOrigins("http://localhost:5173")
+            .WithMethods("GET", "POST", "OPTIONS")
+            .WithHeaders("Content-Type", "X-Breeder-Id");
+    });
 });
 
 // --- Infrastructure: DbContext ---
@@ -63,6 +74,8 @@ using (var scope = app.Services.CreateScope())
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 app.UseRouting(); 
+
+app.UseCors("FrontendPolicy");
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
